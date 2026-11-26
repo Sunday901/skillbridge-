@@ -1,0 +1,579 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Connection test document (read-only ping)
+    match /test/connection {
+      allow get: if true;
+    }
+
+    // =========================================================================
+    // Global Hardened Primitives
+    // =========================================================================
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isTokenAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'sunday90james@gmail.com';
+    }
+
+    function isAdmin() {
+      return isTokenAdmin() || (isVerifiedUser() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function isStringBounded(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isStringListBounded(arr, minItems, maxItems) {
+      return arr is list
+        && arr.size() >= minItems
+        && arr.size() <= maxItems
+        && (arr.size() == 0 || (arr[0] is string && arr[0].size() >= 1 && arr[0].size() <= 80));
+    }
+
+    function isIntListBounded(arr, minItems, maxItems) {
+      return arr is list
+        && arr.size() >= minItems
+        && arr.size() <= maxItems
+        && (arr.size() == 0 || (arr[0] is int && arr[0] >= 0 && arr[0] <= 10));
+    }
+
+    // =========================================================================
+    // Validation Blueprints
+    // =========================================================================
+    function isValidUserProfile(data) {
+      return data.keys().hasAll([
+          'displayName', 'communityRole', 'preferredLanguage',
+          'campLocation', 'headline', 'bio', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'displayName', 'communityRole', 'preferredLanguage',
+          'campLocation', 'headline', 'bio', 'createdAt', 'updatedAt'
+        ])
+        && isStringBounded(data.displayName, 2, 80)
+        && data.communityRole in ['refugee', 'host_community', 'partner', 'mentor']
+        && data.preferredLanguage in ['en', 'sw']
+        && isStringBounded(data.campLocation, 2, 60)
+        && isStringBounded(data.headline, 0, 120)
+        && isStringBounded(data.bio, 0, 600)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivateInfo(data) {
+      return data.keys().hasAll(['email', 'phone', 'idLast4', 'birthYear', 'updatedAt'])
+        && data.keys().hasOnly(['email', 'phone', 'idLast4', 'birthYear', 'updatedAt'])
+        && isStringBounded(data.email, 0, 160)
+        && isStringBounded(data.phone, 0, 32)
+        && isStringBounded(data.idLast4, 0, 8)
+        && data.idLast4.matches('^[a-zA-Z0-9]*$')
+        && isStringBounded(data.birthYear, 0, 4)
+        && data.birthYear.matches('^[0-9]{0,4}$')
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidQualificationApplication(data) {
+      return data.keys().hasAll([
+          'userId', 'applicantName', 'qualificationTitle', 'issuingInstitution',
+          'countryOfOrigin', 'yearCompleted', 'educationLevel',
+          'documentName', 'documentType', 'documentSizeBytes', 'documentSha256', 'documentDataUrl',
+          'notes', 'verificationStage', 'isOfficiallyVerified',
+          'authorizedInstitution', 'verifierNotes', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'applicantName', 'qualificationTitle', 'issuingInstitution',
+          'countryOfOrigin', 'yearCompleted', 'educationLevel',
+          'documentName', 'documentType', 'documentSizeBytes', 'documentSha256', 'documentDataUrl',
+          'notes', 'verificationStage', 'isOfficiallyVerified',
+          'authorizedInstitution', 'verifierNotes', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.userId)
+        && isStringBounded(data.applicantName, 2, 80)
+        && isStringBounded(data.qualificationTitle, 3, 140)
+        && isStringBounded(data.issuingInstitution, 2, 140)
+        && isStringBounded(data.countryOfOrigin, 2, 80)
+        && isStringBounded(data.yearCompleted, 4, 4)
+        && data.yearCompleted.matches('^[0-9]{4}$')
+        && data.educationLevel in ['primary', 'secondary', 'tvet_certificate', 'diploma', 'bachelors', 'masters', 'professional']
+        && isStringBounded(data.documentName, 1, 180)
+        && isStringBounded(data.documentType, 3, 80)
+        && data.documentSizeBytes is int
+        && data.documentSizeBytes >= 1
+        && data.documentSizeBytes <= 10485760
+        && isStringBounded(data.documentSha256, 64, 64)
+        && data.documentSha256.matches('^[a-fA-F0-9]{64}$')
+        && isStringBounded(data.documentDataUrl, 0, 350000)
+        && isStringBounded(data.notes, 0, 1000)
+        && data.verificationStage in ['submitted', 'under_review', 'needs_info', 'preliminary_assessed', 'officially_verified', 'rejected']
+        && data.isOfficiallyVerified is bool
+        && isStringBounded(data.authorizedInstitution, 0, 140)
+        && isStringBounded(data.verifierNotes, 0, 1000)
+        && (data.isOfficiallyVerified == false || (data.verificationStage == 'officially_verified' && data.authorizedInstitution.size() >= 3))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSkillsAssessment(data) {
+      return data.keys().hasAll([
+          'userId', 'applicantName', 'primaryTrade', 'yearsExperience',
+          'languagesSpoken', 'coreSkills', 'workHistorySummary', 'practicalEvidenceUrl',
+          'selfRatedLevel', 'assessmentScore', 'rubricAnswers',
+          'verificationStage', 'isOfficiallyVerified', 'authorizedInstitution',
+          'reviewerNotes', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'applicantName', 'primaryTrade', 'yearsExperience',
+          'languagesSpoken', 'coreSkills', 'workHistorySummary', 'practicalEvidenceUrl',
+          'selfRatedLevel', 'assessmentScore', 'rubricAnswers',
+          'verificationStage', 'isOfficiallyVerified', 'authorizedInstitution',
+          'reviewerNotes', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.userId)
+        && isStringBounded(data.applicantName, 2, 80)
+        && isStringBounded(data.primaryTrade, 2, 100)
+        && data.yearsExperience is int
+        && data.yearsExperience >= 0
+        && data.yearsExperience <= 60
+        && isStringListBounded(data.languagesSpoken, 1, 8)
+        && isStringListBounded(data.coreSkills, 1, 15)
+        && isStringBounded(data.workHistorySummary, 10, 2000)
+        && isStringBounded(data.practicalEvidenceUrl, 0, 300)
+        && data.selfRatedLevel in ['beginner', 'intermediate', 'advanced', 'master_craftsperson']
+        && data.assessmentScore is int
+        && data.assessmentScore >= 0
+        && data.assessmentScore <= 100
+        && isIntListBounded(data.rubricAnswers, 1, 10)
+        && data.verificationStage in ['self_assessed', 'mentor_reviewed', 'officially_verified']
+        && data.isOfficiallyVerified is bool
+        && isStringBounded(data.authorizedInstitution, 0, 140)
+        && isStringBounded(data.reviewerNotes, 0, 1000)
+        && (data.isOfficiallyVerified == false || (data.verificationStage == 'officially_verified' && data.authorizedInstitution.size() >= 3))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCourse(data) {
+      return data.keys().hasAll([
+          'title', 'titleSw', 'provider', 'category', 'level',
+          'durationWeeks', 'deliveryMode', 'location', 'description',
+          'descriptionSw', 'seatsAvailable', 'isDemoData', 'active',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'title', 'titleSw', 'provider', 'category', 'level',
+          'durationWeeks', 'deliveryMode', 'location', 'description',
+          'descriptionSw', 'seatsAvailable', 'isDemoData', 'active',
+          'createdAt', 'updatedAt'
+        ])
+        && isStringBounded(data.title, 3, 140)
+        && isStringBounded(data.titleSw, 3, 140)
+        && isStringBounded(data.provider, 2, 120)
+        && data.category in ['digital_tech', 'solar_energy', 'healthcare', 'business_trades', 'languages', 'teacher_training']
+        && data.level in ['beginner', 'intermediate', 'certificate']
+        && data.durationWeeks is int
+        && data.durationWeeks >= 1
+        && data.durationWeeks <= 260
+        && data.deliveryMode in ['in_person_kakuma', 'hybrid', 'online_offline_kit']
+        && isStringBounded(data.location, 2, 120)
+        && isStringBounded(data.description, 10, 1200)
+        && isStringBounded(data.descriptionSw, 10, 1200)
+        && data.seatsAvailable is int
+        && data.seatsAvailable >= 0
+        && data.seatsAvailable <= 10000
+        && data.isDemoData is bool
+        && data.active is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEnrollment(data) {
+      return data.keys().hasAll(['userId', 'courseId', 'courseTitle', 'applicantName', 'motivation', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'courseId', 'courseTitle', 'applicantName', 'motivation', 'status', 'createdAt', 'updatedAt'])
+        && isValidId(data.userId)
+        && isValidId(data.courseId)
+        && isStringBounded(data.courseTitle, 3, 140)
+        && isStringBounded(data.applicantName, 2, 80)
+        && isStringBounded(data.motivation, 0, 600)
+        && data.status in ['enrolled', 'in_progress', 'completed', 'withdrawn']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidScholarship(data) {
+      return data.keys().hasAll([
+          'title', 'titleSw', 'sponsor', 'studyLevel', 'coverage',
+          'deadlineDate', 'eligibilitySummary', 'eligibilitySummarySw',
+          'applicationUrl', 'isDemoData', 'active', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'title', 'titleSw', 'sponsor', 'studyLevel', 'coverage',
+          'deadlineDate', 'eligibilitySummary', 'eligibilitySummarySw',
+          'applicationUrl', 'isDemoData', 'active', 'createdAt', 'updatedAt'
+        ])
+        && isStringBounded(data.title, 3, 140)
+        && isStringBounded(data.titleSw, 3, 140)
+        && isStringBounded(data.sponsor, 2, 120)
+        && data.studyLevel in ['tvet', 'undergraduate', 'postgraduate', 'fellowship']
+        && isStringBounded(data.coverage, 2, 120)
+        && isStringBounded(data.deadlineDate, 10, 20)
+        && data.deadlineDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && isStringBounded(data.eligibilitySummary, 10, 1200)
+        && isStringBounded(data.eligibilitySummarySw, 10, 1200)
+        && isStringBounded(data.applicationUrl, 0, 300)
+        && data.isDemoData is bool
+        && data.active is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidScholarshipApplication(data) {
+      return data.keys().hasAll(['userId', 'scholarshipId', 'scholarshipTitle', 'applicantName', 'statement', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'scholarshipId', 'scholarshipTitle', 'applicantName', 'statement', 'status', 'createdAt', 'updatedAt'])
+        && isValidId(data.userId)
+        && isValidId(data.scholarshipId)
+        && isStringBounded(data.scholarshipTitle, 3, 140)
+        && isStringBounded(data.applicantName, 2, 80)
+        && isStringBounded(data.statement, 10, 1500)
+        && data.status in ['submitted', 'shortlisted', 'awarded', 'declined']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMentor(data) {
+      return data.keys().hasAll([
+          'fullName', 'roleTitle', 'roleTitleSw', 'organization',
+          'expertiseAreas', 'languages', 'availability', 'bio', 'bioSw',
+          'isDemoData', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'fullName', 'roleTitle', 'roleTitleSw', 'organization',
+          'expertiseAreas', 'languages', 'availability', 'bio', 'bioSw',
+          'isDemoData', 'createdAt', 'updatedAt'
+        ])
+        && isStringBounded(data.fullName, 2, 80)
+        && isStringBounded(data.roleTitle, 2, 120)
+        && isStringBounded(data.roleTitleSw, 2, 120)
+        && isStringBounded(data.organization, 2, 120)
+        && isStringListBounded(data.expertiseAreas, 1, 8)
+        && isStringListBounded(data.languages, 1, 6)
+        && data.availability in ['open', 'limited']
+        && isStringBounded(data.bio, 10, 1000)
+        && isStringBounded(data.bioSw, 10, 1000)
+        && data.isDemoData is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMentorshipRequest(data) {
+      return data.keys().hasAll([
+          'userId', 'mentorId', 'mentorName', 'learnerName',
+          'goal', 'preferredLanguage', 'status', 'mentorReply',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'mentorId', 'mentorName', 'learnerName',
+          'goal', 'preferredLanguage', 'status', 'mentorReply',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.userId)
+        && isValidId(data.mentorId)
+        && isStringBounded(data.mentorName, 2, 80)
+        && isStringBounded(data.learnerName, 2, 80)
+        && isStringBounded(data.goal, 10, 800)
+        && data.preferredLanguage in ['en', 'sw']
+        && data.status in ['requested', 'matched', 'completed', 'declined']
+        && isStringBounded(data.mentorReply, 0, 800)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // =========================================================================
+    // Collections
+    // =========================================================================
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && (isOwner(adminId) || isAdmin());
+      allow list: if isTokenAdmin();
+      allow create, update, delete: if false;
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isTokenAdmin();
+      allow create: if isValidId(userId)
+        && isVerifiedUser()
+        && isOwner(userId)
+        && isValidUserProfile(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isVerifiedUser()
+        && isValidUserProfile(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly([
+            'displayName', 'communityRole', 'preferredLanguage', 'campLocation', 'headline', 'bio', 'updatedAt'
+          ]))
+        );
+      allow delete: if isValidId(userId) && isAdmin();
+
+      match /private/{docId} {
+        allow get: if isValidId(userId) && docId == 'info' && (isOwner(userId) || isAdmin());
+        allow list: if false;
+        allow create: if isValidId(userId)
+          && docId == 'info'
+          && isVerifiedUser()
+          && isOwner(userId)
+          && isValidUserPrivateInfo(incoming())
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId)
+          && docId == 'info'
+          && isVerifiedUser()
+          && isValidUserPrivateInfo(incoming())
+          && incoming().updatedAt == request.time
+          && (
+            isAdmin() ||
+            (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'phone', 'idLast4', 'birthYear', 'updatedAt']))
+          );
+        allow delete: if isValidId(userId) && docId == 'info' && isAdmin();
+      }
+    }
+
+    match /applications/{applicationId} {
+      allow get: if isValidId(applicationId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isTokenAdmin());
+      allow create: if isValidId(applicationId)
+        && isVerifiedUser()
+        && isValidQualificationApplication(incoming())
+        && incoming().userId == request.auth.uid
+        && incoming().verificationStage == 'submitted'
+        && incoming().isOfficiallyVerified == false
+        && incoming().authorizedInstitution == ''
+        && incoming().verifierNotes == ''
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(applicationId)
+        && isVerifiedUser()
+        && isValidQualificationApplication(incoming())
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'verificationStage', 'isOfficiallyVerified', 'authorizedInstitution', 'verifierNotes', 'updatedAt'
+          ])) ||
+          (
+            existing().userId == request.auth.uid
+            && existing().verificationStage in ['submitted', 'needs_info']
+            && incoming().verificationStage == 'submitted'
+            && incoming().isOfficiallyVerified == false
+            && incoming().authorizedInstitution == existing().authorizedInstitution
+            && incoming().verifierNotes == existing().verifierNotes
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'documentName', 'documentType', 'documentSizeBytes', 'documentSha256', 'documentDataUrl', 'notes', 'verificationStage', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(applicationId) && isVerifiedUser() && (
+        isAdmin() || (existing().userId == request.auth.uid && existing().verificationStage == 'submitted')
+      );
+    }
+
+    match /skills_assessments/{assessmentId} {
+      allow get: if isValidId(assessmentId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isTokenAdmin());
+      allow create: if isValidId(assessmentId)
+        && isVerifiedUser()
+        && isValidSkillsAssessment(incoming())
+        && incoming().userId == request.auth.uid
+        && incoming().verificationStage == 'self_assessed'
+        && incoming().isOfficiallyVerified == false
+        && incoming().authorizedInstitution == ''
+        && incoming().reviewerNotes == ''
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(assessmentId)
+        && isVerifiedUser()
+        && isValidSkillsAssessment(incoming())
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'verificationStage', 'isOfficiallyVerified', 'authorizedInstitution', 'reviewerNotes', 'updatedAt'
+          ])) ||
+          (
+            existing().userId == request.auth.uid
+            && existing().verificationStage == 'self_assessed'
+            && incoming().isOfficiallyVerified == false
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'coreSkills', 'workHistorySummary', 'practicalEvidenceUrl', 'selfRatedLevel', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(assessmentId) && isVerifiedUser() && (
+        isAdmin() || (existing().userId == request.auth.uid && existing().verificationStage == 'self_assessed')
+      );
+    }
+
+    match /courses/{courseId} {
+      allow get: if isValidId(courseId);
+      allow list: if true;
+      allow create: if isValidId(courseId)
+        && isAdmin()
+        && isValidCourse(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(courseId)
+        && isAdmin()
+        && isValidCourse(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(courseId) && isAdmin();
+    }
+
+    match /enrollments/{enrollmentId} {
+      allow get: if isValidId(enrollmentId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isTokenAdmin());
+      allow create: if isValidId(enrollmentId)
+        && isVerifiedUser()
+        && isValidEnrollment(incoming())
+        && incoming().userId == request.auth.uid
+        && incoming().status == 'enrolled'
+        && exists(/databases/$(database)/documents/courses/$(incoming().courseId))
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(enrollmentId)
+        && isVerifiedUser()
+        && isValidEnrollment(incoming())
+        && incoming().userId == existing().userId
+        && incoming().courseId == existing().courseId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+          (
+            existing().userId == request.auth.uid
+            && existing().status in ['enrolled', 'in_progress']
+            && incoming().status == 'withdrawn'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(enrollmentId) && isAdmin();
+    }
+
+    match /scholarships/{scholarshipId} {
+      allow get: if isValidId(scholarshipId);
+      allow list: if true;
+      allow create: if isValidId(scholarshipId)
+        && isAdmin()
+        && isValidScholarship(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(scholarshipId)
+        && isAdmin()
+        && isValidScholarship(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(scholarshipId) && isAdmin();
+    }
+
+    match /scholarship_applications/{scholarshipAppId} {
+      allow get: if isValidId(scholarshipAppId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isTokenAdmin());
+      allow create: if isValidId(scholarshipAppId)
+        && isVerifiedUser()
+        && isValidScholarshipApplication(incoming())
+        && incoming().userId == request.auth.uid
+        && incoming().status == 'submitted'
+        && exists(/databases/$(database)/documents/scholarships/$(incoming().scholarshipId))
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(scholarshipAppId)
+        && isVerifiedUser()
+        && isValidScholarshipApplication(incoming())
+        && incoming().userId == existing().userId
+        && incoming().scholarshipId == existing().scholarshipId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && isAdmin()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+      allow delete: if isValidId(scholarshipAppId) && isAdmin();
+    }
+
+    match /mentors/{mentorId} {
+      allow get: if isValidId(mentorId);
+      allow list: if true;
+      allow create: if isValidId(mentorId)
+        && isAdmin()
+        && isValidMentor(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(mentorId)
+        && isAdmin()
+        && isValidMentor(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(mentorId) && isAdmin();
+    }
+
+    match /mentorship_requests/{requestId} {
+      allow get: if isValidId(requestId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isTokenAdmin());
+      allow create: if isValidId(requestId)
+        && isVerifiedUser()
+        && isValidMentorshipRequest(incoming())
+        && incoming().userId == request.auth.uid
+        && incoming().status == 'requested'
+        && incoming().mentorReply == ''
+        && exists(/databases/$(database)/documents/mentors/$(incoming().mentorId))
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(requestId)
+        && isVerifiedUser()
+        && isValidMentorshipRequest(incoming())
+        && incoming().userId == existing().userId
+        && incoming().mentorId == existing().mentorId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'mentorReply', 'updatedAt'])) ||
+          (
+            existing().userId == request.auth.uid
+            && existing().status == 'requested'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['goal', 'preferredLanguage', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(requestId) && isVerifiedUser() && (
+        isAdmin() || (existing().userId == request.auth.uid && existing().status == 'requested')
+      );
+    }
+  }
+}

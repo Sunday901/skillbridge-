@@ -1,0 +1,6 @@
+{
+  "name": "SkillsBridge Kakuma",
+  "description": "Your Skills Have Value. Your Future Has No Borders. Connecting refugees and host communities in Kakuma, Kenya with education, qualification recognition, skills assessment, training, and scholarships (SDG 4).",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
